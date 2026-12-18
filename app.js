@@ -23,34 +23,73 @@
     gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>',
     lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
     check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
-    play: '<svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg>'
+    play: '<svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg>',
+    back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
+    star: '<svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.3 1.1 6.1L12 16.9 6.6 19.8l1.1-6.1L3.2 9.4l6.1-.8z"/></svg>'
   };
 
   /* ---------- saved state ---------- */
   const KEY = 'boxeo.v1';
-  const fresh = () => ({ done: {}, cur: null, srs: {}, set: { voice: true, pace: 1 }, view: 'home' });
+  const fresh = () => ({ done: {}, cur: null, exam: null, srs: {}, set: { voice: true, pace: 1 }, view: 'home' });
   let S;
   try { S = Object.assign(fresh(), JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = fresh(); }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* storage full or blocked */ } };
 
   /* ---------- speech ---------- */
-  const canSpeak = () => 'speechSynthesis' in window && S.set.voice;
-  let voice = null;
-  const pickVoice = () => {
-    const vs = speechSynthesis.getVoices();
-    voice = vs.find(v => /es[-_]MX/i.test(v.lang)) || vs.find(v => /es[-_]US/i.test(v.lang)) || vs.find(v => /^es/i.test(v.lang)) || null;
-  };
-  if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
-  function say(text) {
-    if (!canSpeak()) return;
-    try {
-      speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(String(text).replace(/<[^>]+>|[«»…]/g, ''));
-      u.lang = voice ? voice.lang : 'es-MX';
-      if (voice) u.voice = voice;
-      u.rate = 0.88;
-      speechSynthesis.speak(u);
-    } catch (e) { /* speech unavailable */ }
+  const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
+  const canSpeak = () => !!synth && S.set.voice;
+  const sp = { voice: null, last: '', keep: null, timer: 0, unlocked: false, warned: false, on: null };
+  // novelty and low-quality system voices that some phones list under Spanish
+  const BAD = /Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley|Albert|Bahh|Bells|Boing|Bubbles|Cellos|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox/i;
+  function pickVoice() {
+    if (!synth) return;
+    const es = (synth.getVoices() || []).filter(v => /^es/i.test(v.lang));
+    const score = v => (/es[-_]MX/i.test(v.lang) ? 8 : /es[-_](US|419)/i.test(v.lang) ? 6 : /es[-_]ES/i.test(v.lang) ? 4 : 2) + (BAD.test(v.name) ? -10 : 0) + (/Paulina|Google|M[oó]nica|Sabina|Juan|Jorge/i.test(v.name) ? 1 : 0);
+    sp.voice = es.sort((x, y) => score(y) - score(x))[0] || null;
+  }
+  if (synth) { pickVoice(); if ('onvoiceschanged' in synth) synth.onvoiceschanged = pickVoice; }
+  const status = t => { sp.last = t; if (sp.on) sp.on(); };
+  const voiceInfo = () => !synth ? 'This browser cannot speak.' : (sp.voice ? `${sp.voice.name} (${sp.voice.lang})` : 'No Spanish voice found; using the device default') + (sp.last ? ` · last: ${sp.last}` : '');
+  // Phones only allow speech after a tap, so nothing is spoken before the first one.
+  ['click', 'touchend', 'keydown'].forEach(ev => window.addEventListener(ev, () => { sp.unlocked = true; }, true));
+  function toast(msg) {
+    let t = $('#toast');
+    if (!t) { t = document.createElement('div'); t.id = 'toast'; t.setAttribute('role', 'status'); document.body.appendChild(t); }
+    t.textContent = msg; t.className = 'on';
+    clearTimeout(toast.t); toast.t = setTimeout(() => (t.className = ''), 6000);
+  }
+  function say(text, el) {
+    if (!canSpeak() || !sp.unlocked) return;
+    const clean = String(text).replace(/<[^>]+>|[«»…]/g, '').trim();
+    if (!clean) return;
+    if (!el) el = [...document.querySelectorAll('[data-say]')].find(x => x.dataset.say === text) || null;
+    clearTimeout(sp.timer);
+    const go = plain => {
+      try {
+        if (!sp.voice) pickVoice();
+        const u = new SpeechSynthesisUtterance(clean);
+        u.lang = sp.voice ? sp.voice.lang : 'es-MX';
+        if (sp.voice && !plain) u.voice = sp.voice;
+        u.rate = 0.9;
+        let started = false;
+        const off = () => { if (el) el.classList.remove('speaking'); };
+        u.onstart = () => { started = true; status('speaking'); if (el && el.isConnected) el.classList.add('speaking'); };
+        u.onend = () => { started = true; off(); if (sp.keep === u) status('played'); };
+        u.onerror = e => { started = true; off(); if (sp.keep === u && e.error !== 'interrupted' && e.error !== 'canceled') status('error — ' + (e.error || 'unknown')); };
+        sp.keep = u; // Safari drops an utterance that gets garbage-collected mid-speech
+        if (synth.paused) synth.resume();
+        synth.speak(u);
+        setTimeout(() => {
+          if (sp.keep !== u || started) return;
+          // Some listed voices are silent on iOS: try once more with the language alone.
+          if (sp.voice && !plain) { synth.cancel(); sp.timer = setTimeout(() => go(true), 90); return; }
+          status('no response from the speech engine');
+          if (!sp.warned) { sp.warned = true; toast('No sound? Check the volume and the silent switch. Voice details are under the gear icon.'); }
+        }, 2500);
+      } catch (e) { status('error — ' + e.message); }
+    };
+    // Calling cancel() and speak() back to back silently drops the new utterance on Safari and Android Chrome.
+    if (synth.speaking || synth.pending) { synth.cancel(); sp.timer = setTimeout(() => go(), 90); } else go();
   }
 
   /* ---------- helpers ---------- */
@@ -100,10 +139,12 @@
     const c = S.cur;
     let cta;
     if (c) {
-      const title = c.id === 'review' ? 'Repaso' : BY[c.id].es;
+      const title = c.id === 'review' ? 'Repaso' : c.id === 'exam' ? 'Examen final' : BY[c.id].es;
       cta = `<p class="kicker">In progress · step ${Math.min(c.pos + 1, c.q.length)} of ${c.q.length}</p><h2>${title}</h2><button class="btn" data-act="resume">Continuar</button>`;
     } else if (next) {
       cta = `<p class="kicker">Lección ${next.i + 1} de ${LESSONS.length}</p><h2>${next.es}</h2><p class="sub">${next.en}</p><button class="btn" data-act="start" data-id="${next.id}">${nDone ? 'Siguiente' : 'Empezar'}</button>`;
+    } else if (!(S.exam && S.exam.passed)) {
+      cta = `<p class="kicker">Todas las lecciones</p><h2>Examen final</h2><p class="sub">${S.exam ? `Best so far: ${S.exam.best}%` : 'Thirty questions, untimed'}</p><button class="btn" data-act="exam">${S.exam ? 'Repetir' : 'Empezar'}</button>`;
     } else {
       cta = `<p class="kicker">Curso completo</p><h2>¡Campeón!</h2><p class="sub">Keep it sharp with Repaso and Sombra.</p><button class="btn" data-act="tab" data-v="review">Repaso</button>`;
     }
@@ -119,6 +160,11 @@
             <span class="lt"><b>${l.es}</b><small>${l.en}</small></span>
             ${d ? `<span class="acc">${d.acc}%</span>` : ''}</button>`;
         }).join('')}</section>`).join('')}
+      <section class="unit"><h3><em>${String(UNITS.length + 1).padStart(2, '0')}</em>El examen<small>Final exam</small></h3>
+        <button class="lesson ${S.exam && S.exam.passed ? 'isdone' : ''} ${!next && !(S.exam && S.exam.passed) ? 'iscur' : ''}" ${next ? 'disabled' : 'data-act="exam"'}>
+          <span class="badge">${S.exam && S.exam.passed ? I.check : next ? I.lock : I.star}</span>
+          <span class="lt"><b>Examen final</b><small>${next ? `Unlocks after all ${LESSONS.length} lessons` : '30 questions · untimed · 80% to pass'}</small></span>
+          ${S.exam ? `<span class="acc">${S.exam.best}%</span>` : ''}</button></section>
       <p class="foot">Progress is saved on this device after every step.</p>
     </div>`;
     const hb = new Boxer($('#heroBx'));
@@ -141,42 +187,96 @@
     S.cur = { id: 'review', q: ids.map((id, i) => ({ t: 'tq', id, dir: dirs[i % 3] })), pos: 0, g: 0, miss: 0, re: {} };
     show('lesson');
   }
-  const curStep = () => { const c = S.cur, it = c.q[c.pos]; return typeof it === 'number' ? BY[c.id].steps[it] : it; };
+  const WATCH = [['jab', 'El jab'], ['cross', 'El recto'], ['lhook', 'El gancho'], ['lupper', 'El upper'], ['over', 'El volado'], ['bjab', 'El jab al cuerpo'], ['block', 'El bloqueo'], ['parry', 'El desvío'], ['slip', 'El esquive'], ['roll', 'La cintura']];
+  function startExam() {
+    if (LESSONS.some(l => !S.done[l.id])) return;
+    if (S.cur && S.cur.id === 'exam') return show('lesson');
+    const q = [], dirs = ['es2en', 'en2es', 'listen'];
+    for (let u = 1; u <= 7; u++) shuffle(Object.keys(TERMS).filter(k => TERMS[k].u === u)).slice(0, 2).forEach(id => q.push({ t: 'tq', id, dir: dirs[q.length % 3] }));
+    shuffle(WATCH).slice(0, 4).forEach(w => q.push({ t: 'mcq', q: 'Watch. ¿Qué es?', anim: w[0], o: [w[1]].concat(shuffle(WATCH.filter(x => x !== w)).slice(0, 3).map(x => x[1])), a: 0, x: '' }));
+    const combos = [], lines = [], seen = new Set();
+    LESSONS.forEach(l => l.steps.forEach(s => {
+      if (s.t === 'combo' && s.seq.length >= 3 && !seen.has(s.call)) { seen.add(s.call); combos.push({ t: 'combo', call: s.call, seq: s.seq, x: s.x, pad: l.pad }); }
+      if (s.t === 'mcq' && !s.anim && s.q.includes('«')) lines.push({ t: 'mcq', q: s.q, o: s.o, a: s.a, x: s.x });
+    }));
+    q.push(...shuffle(combos).slice(0, 8), ...shuffle(lines).slice(0, 4));
+    const intro = { t: 'teach', h: 'El examen final', b: `${q.length} questions drawn from the whole course: vocabulary, listening, naming what you see, coach calls, and corner talk. It is untimed. Each question is asked once, with no second try. <b>80%</b> passes, and you can retake it whenever you like — the questions change every time.` };
+    S.cur = { id: 'exam', q: [intro].concat(shuffle(q)), pos: 0, g: 0, miss: 0, re: {}, missed: [] };
+    show('lesson');
+  }
+  let peek = null; // index of an earlier step being looked at again, or null when at the current step
+  const stepAt = i => { const c = S.cur, it = c.q[i]; return typeof it === 'number' ? BY[c.id].steps[it] : it; };
+  const curStep = () => stepAt(S.cur.pos);
 
   function vLesson() {
     const c = S.cur;
-    if (!c || (c.id !== 'review' && !BY[c.id])) { S.cur = null; return show('home'); }
+    peek = null;
+    if (!c || (c.id !== 'review' && c.id !== 'exam' && !BY[c.id])) { S.cur = null; return show('home'); }
     if (c.graded) { // closed after answering but before tapping Continuar
       c.pos++; c.graded = false;
       if (c.pos >= c.q.length) return finish();
       save();
     }
     app.innerHTML = `<div class="view lessonv">
-      <header class="lbar"><button class="icon" data-act="quit" aria-label="Close">${I.x}</button><div class="prog"><i id="pg"></i></div></header>
+      <header class="lbar"><button class="icon" data-act="back" id="bk" aria-label="Previous step">${I.back}</button><div class="prog"><i id="pg"></i></div><button class="icon" data-act="quit" aria-label="Close lesson">${I.x}</button></header>
       <main id="stage"></main><footer id="foot"></footer><div id="sheet"></div></div>`;
     step();
   }
 
-  function step() {
-    const c = S.cur, s = curStep(), stage = $('#stage');
+  function step(dir) {
+    const c = S.cur, i = peek == null ? c.pos : peek, s = stepAt(i), stage = $('#stage');
     $('#pg').style.width = (c.pos / c.q.length) * 100 + '%';
+    $('#bk').disabled = i === 0;
     const sh = $('#sheet'); sh.className = ''; sh.innerHTML = '';
     $('#foot').innerHTML = '';
     stage.innerHTML = '';
     const el = document.createElement('div');
-    el.className = 'step ' + s.t;
+    el.className = 'step s-' + s.t + (dir < 0 ? ' rev' : '');
     stage.appendChild(el);
-    ({ teach: sTeach, mcq: sMcq, tq: sTq, match: sMatch, combo: sCombo })[s.t](el, s);
+    if (peek == null) ({ teach: sTeach, mcq: sMcq, tq: sTq, match: sMatch, combo: sCombo })[s.t](el, s);
+    else sPeek(el, s);
     stage.scrollTop = 0;
   }
 
   function next() {
     const c = S.cur;
     if (!c) return;
+    if (peek != null) { // walking forward again through steps already seen
+      peek++;
+      if (peek < c.pos) return step();
+      peek = null;
+      if (!c.graded) return step();
+    }
     c.pos++; c.graded = false;
     if (c.pos >= c.q.length) return finish();
     save();
     step();
+  }
+
+  function back() {
+    const c = S.cur;
+    if (!c) return;
+    const i = peek == null ? c.pos : peek;
+    if (i <= 0) return;
+    peek = i - 1;
+    step(-1);
+  }
+
+  // An earlier step shown again, read-only: nothing here is graded.
+  function sPeek(el, s) {
+    const bar = '<p class="peekbar">Repasando · looking back</p>';
+    $('#foot').innerHTML = '<button class="btn" data-act="next">Continuar</button>';
+    if (s.t === 'teach') { sTeach(el, s); el.insertAdjacentHTML('afterbegin', bar); return; }
+    let h = bar;
+    if (s.t === 'tq') h += termCard(s.id);
+    else if (s.t === 'match') h += s.ids.map(termCard).join('');
+    else if (s.t === 'mcq') h += `${s.anim ? '<div class="ringbox" id="bx"></div><p class="hint">Tap the boxer to replay</p>' : ''}<h2 class="q">${s.q}</h2><div class="opts"><div class="opt ok">${s.o[s.a]}</div></div>${s.x ? `<div class="body after">${s.x}</div>` : ''}`;
+    else h += `<p class="kicker">El entrenador dice · The coach calls</p><button class="call" data-act="say" data-say="${esc(s.call)}">«${s.call}»<span class="spk">${I.spk}</span></button>
+      <div class="ringbox sm" id="bx"></div><p class="hint">Tap the boxer to replay</p><div class="slots">${s.seq.map(m => `<i class="on">${PAD[m].n || PAD[m].es}</i>`).join('')}</div>
+      <p class="sub center">${s.x || s.seq.map(k => PAD[k].en).join(' → ')}</p>`;
+    el.innerHTML = h;
+    if (s.t === 'combo') mountBoxer($('#bx', el), s.seq);
+    else if (s.anim) mountBoxer($('#bx', el), s.anim);
   }
 
   const YES = ['¡Eso!', '¡Bien!', '¡Exacto!', '¡Así se hace!', '¡Buen golpe!'];
@@ -184,9 +284,13 @@
   function grade(ok, x) {
     const c = S.cur, item = c.q[c.pos], key = JSON.stringify(item), s = curStep();
     c.g++;
+    const exam = c.id === 'exam';
     if (!ok) {
       c.miss++;
-      if ((c.re[key] || 0) < 2) { c.re[key] = (c.re[key] || 0) + 1; c.q.push(item); }
+      if (exam) {
+        const plain = h => { const d = document.createElement('div'); d.innerHTML = h; return d.textContent; };
+        c.missed.push(s.t === 'tq' ? `${TERMS[s.id].es} — ${TERMS[s.id].en}` : s.t === 'combo' ? `«${s.call}»` : plain(s.anim ? s.o[s.a] : `${s.q} → ${s.o[s.a]}`));
+      } else if ((c.re[key] || 0) < 2) { c.re[key] = (c.re[key] || 0) + 1; c.q.push(item); }
     }
     if (c.id === 'review' && s.t === 'tq') {
       const r = S.srs[s.id] || { b: 0 };
@@ -197,7 +301,7 @@
     c.graded = true;
     save();
     const sh = $('#sheet');
-    sh.innerHTML = `<div class="fb ${ok ? 'ok' : 'no'}"><div class="fbh"><b>${pick(ok ? YES : NO)}</b>${ok ? '' : '<span>This one comes back at the end. No rush.</span>'}</div>${x ? `<p>${x}</p>` : ''}<button class="btn" data-act="next">Continuar</button></div>`;
+    sh.innerHTML = `<div class="fb ${ok ? 'ok' : 'no'}"><div class="fbh"><b>${pick(ok ? YES : NO)}</b>${ok || exam ? '' : '<span>This one comes back at the end. No rush.</span>'}</div>${x ? `<p>${x}</p>` : ''}<button class="btn" data-act="next">Continuar</button></div>`;
     requestAnimationFrame(() => (sh.className = 'up'));
   }
 
@@ -205,6 +309,13 @@
     const c = S.cur;
     const acc = c.g ? Math.round(((c.g - c.miss) / c.g) * 100) : 100;
     let nw = 0;
+    if (c.id === 'exam') {
+      const pass = acc >= 80, prev = S.exam;
+      S.exam = { best: Math.max(acc, prev ? prev.best : 0), passed: pass || !!(prev && prev.passed), t: Date.now() };
+      doneInfo = { id: 'exam', acc, pass, right: c.g - c.miss, n: c.g, missed: c.missed };
+      S.cur = null;
+      return show('done');
+    }
     if (c.id !== 'review') {
       lessonTerms(BY[c.id]).forEach(id => { if (!S.srs[id]) { S.srs[id] = { b: 1, d: Date.now() + DAY }; nw++; } });
       const prev = S.done[c.id];
@@ -270,7 +381,7 @@
 
   function sMatch(el, s) {
     const L = shuffle(s.ids), R = shuffle(s.ids);
-    el.innerHTML = `<p class="kicker">Empareja · Match the pairs</p><div class="match">
+    el.innerHTML = `<p class="kicker">Empareja · Match the pairs</p><div class="pairs">
       <div class="col">${L.map(id => `<button class="mt" data-s="l" data-id="${id}">${TERMS[id].es}</button>`).join('')}</div>
       <div class="col">${R.map(id => `<button class="mt" data-s="r" data-id="${id}">${TERMS[id].en}</button>`).join('')}</div></div>`;
     let sel = null, left = s.ids.length;
@@ -292,7 +403,7 @@
 
   function sCombo(el, s) {
     const L = BY[S.cur.id];
-    const pad = (L && L.pad) || ['jab', 'cross', 'lhook', 'rhook', 'lupper', 'rupper'];
+    const pad = s.pad || (L && L.pad) || ['jab', 'cross', 'lhook', 'rhook', 'lupper', 'rupper'];
     el.innerHTML = `<p class="kicker">El entrenador dice · The coach calls</p>
       <button class="call" data-act="say" data-say="${esc(s.call)}">«${s.call}»<span class="spk">${I.spk}</span></button>
       <div class="ringbox sm" id="bx"></div>
@@ -323,14 +434,29 @@
   }
 
   /* ---------- lesson complete ---------- */
+  const confetti = () => {
+    const colors = ['#e5392c', '#f2b632', '#f4ead8'];
+    return Array.from({ length: 30 }, (_, i) => `<i style="--x:${(Math.random() * 100).toFixed(1)}%;--r:${(Math.random() * 720 - 360) | 0}deg;--d:${(Math.random() * 0.5).toFixed(2)}s;--t:${(1.6 + Math.random() * 1.4).toFixed(2)}s;--c:${colors[i % 3]}"></i>`).join('');
+  };
+  function vExamDone(d) {
+    app.innerHTML = `<div class="view donev">${d.pass ? `<div class="confetti">${confetti()}</div>` : ''}
+      <div class="ringbox" id="bx"></div>
+      <h1>${d.pass ? '¡Aprobado!' : 'Todavía no'}</h1>
+      <p class="sub">${d.pass ? 'Final exam passed' : 'Final exam · 80% passes. Retake it whenever you like; the questions change.'}</p>
+      <div class="stats"><div><b>${d.acc}%</b><span>resultado</span></div><div><b>${d.right}/${d.n}</b><span>correctas</span></div></div>
+      ${d.missed.length ? `<div class="missed"><p class="kicker">Para repasar · worth another look</p><ul>${d.missed.map(m => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
+      <button class="btn ${d.pass ? 'ghost' : ''}" data-act="exam">Repetir el examen</button>
+      <button class="btn ${d.pass ? '' : 'ghost'}" data-act="tab" data-v="home">Inicio</button></div>`;
+    mountBoxer($('#bx'), d.pass ? ['jab', 'cross', 'lhook', 'roll', 'lhook', 'cross'] : ['block']);
+    say(d.pass ? '¡Aprobado!' : 'Otra vez');
+  }
   function vDone() {
     const d = doneInfo;
     if (!d) return show('home');
+    if (d.id === 'exam') return vExamDone(d);
     const rev = d.id === 'review';
     const next = LESSONS.find(l => !S.done[l.id]);
-    const colors = ['#e5392c', '#f2b632', '#f4ead8'];
-    const conf = Array.from({ length: 30 }, (_, i) => `<i style="--x:${(Math.random() * 100).toFixed(1)}%;--r:${(Math.random() * 720 - 360) | 0}deg;--d:${(Math.random() * 0.5).toFixed(2)}s;--t:${(1.6 + Math.random() * 1.4).toFixed(2)}s;--c:${colors[i % 3]}"></i>`).join('');
-    app.innerHTML = `<div class="view donev"><div class="confetti">${conf}</div>
+    app.innerHTML = `<div class="view donev"><div class="confetti">${confetti()}</div>
       <div class="ringbox" id="bx"></div>
       <h1>${rev ? '¡Repasado!' : '¡Campana!'}</h1>
       <p class="sub">${rev ? 'Review complete' : `${BY[d.id].es} · lesson complete`}</p>
@@ -411,7 +537,7 @@
     if (!sb) return;
     clearInterval(sb.iv); clearTimeout(sb.to); clearTimeout(sb.an);
     sb = null;
-    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    if (synth) synth.cancel();
     const b = $('#sbBtn'); if (b) { b.textContent = 'Suena la campana'; b.classList.remove('ghost'); }
     const c = $('#clk'); if (c) c.textContent = '3:00';
   }
@@ -438,11 +564,15 @@
     o.className = 'overlay';
     o.innerHTML = `<div class="modal" role="dialog" aria-label="Settings"><h2>Ajustes</h2>
       <label class="row"><span>Spanish voice<small>Reads words and coach calls aloud</small></span><input type="checkbox" id="vz" ${S.set.voice ? 'checked' : ''}></label>
+      <div class="row"><span>Voice check<small id="vinfo"></small><small>No sound? Raise the volume and turn off the phone’s silent switch.</small></span><button class="mini" id="vtest">${I.spk} Probar</button></div>
       <div class="row"><span>Install<small>iPhone: Share → Add to Home Screen. Android: menu → Install app. Works offline afterwards.</small></span></div>
       <button class="btn ghost danger" id="rst">Reset all progress</button>
       <button class="btn" id="cls">Listo</button></div>`;
     document.body.appendChild(o);
-    const close = () => o.remove();
+    const close = () => { sp.on = null; o.remove(); };
+    sp.on = () => { const v = $('#vinfo', o); if (v) v.textContent = voiceInfo(); };
+    sp.on();
+    $('#vtest', o).onclick = e => { pickVoice(); sp.on(); if (!S.set.voice) return toast('The Spanish voice is switched off above.'); say('Hola, campeón. Manos arriba.', e.currentTarget); };
     o.onclick = e => { if (e.target === o) close(); };
     $('#cls', o).onclick = close;
     $('#vz', o).onchange = e => { S.set.voice = e.target.checked; save(); if (S.set.voice) say('Hola'); };
@@ -457,8 +587,10 @@
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const a = b.dataset.act;
-    if (a === 'say') say(b.dataset.say);
+    if (a === 'say') say(b.dataset.say, b);
     else if (a === 'next') next();
+    else if (a === 'back') back();
+    else if (a === 'exam') startExam();
     else if (a === 'start') startLesson(b.dataset.id);
     else if (a === 'resume') show('lesson');
     else if (a === 'quit') show('home');
@@ -479,6 +611,9 @@
   render();
 
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    // When a new version takes over, reload once so the page is not running old code against new files.
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !window.__reloaded) { window.__reloaded = true; location.reload(); } });
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
   }
 })();
