@@ -1,0 +1,16 @@
+{
+  "name": "Boxeo — boxing fundamentals in Spanish",
+  "short_name": "Boxeo",
+  "description": "Learn the fundamentals of boxing, and the Spanish a coach will shout at you.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#100e0d",
+  "theme_color": "#100e0d",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
