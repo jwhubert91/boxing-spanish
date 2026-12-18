@@ -15,7 +15,7 @@
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const DAY = 864e5;
-  const VERSION = 3; // shown in settings so a stale cached copy is easy to spot
+  const VERSION = 4; // shown in settings so a stale cached copy is easy to spot
   const IV = [0, 1, 3, 7, 16, 35]; // days until a word returns, by box
 
   const I = {
@@ -643,9 +643,7 @@
   render();
 
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
-    // When a new version takes over, reload once so the page is not running old code against new files.
-    const had = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !window.__reloaded) { window.__reloaded = true; location.reload(); } });
+    // A new version is picked up on the next open; the page is never reloaded underneath the user.
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
   }
 })();
