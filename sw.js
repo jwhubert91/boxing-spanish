@@ -1,5 +1,5 @@
 /* Offline support: serve from cache immediately, refresh the cache in the background. */
-const CACHE = 'boxeo-v2';
+const CACHE = 'boxeo-v3';
 const ASSETS = ['./', 'index.html', 'styles.css', 'data.js', 'boxer.js', 'app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {

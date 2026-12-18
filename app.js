@@ -15,6 +15,7 @@
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const DAY = 864e5;
+  const VERSION = 3; // shown in settings so a stale cached copy is easy to spot
   const IV = [0, 1, 3, 7, 16, 35]; // days until a word returns, by box
 
   const I = {
@@ -49,7 +50,37 @@
   }
   if (synth) { pickVoice(); if ('onvoiceschanged' in synth) synth.onvoiceschanged = pickVoice; }
   const status = t => { sp.last = t; if (sp.on) sp.on(); };
-  const voiceInfo = () => !synth ? 'This browser cannot speak.' : (sp.voice ? `${sp.voice.name} (${sp.voice.lang})` : 'No Spanish voice found; using the device default') + (sp.last ? ` · last: ${sp.last}` : '');
+
+  // iPhone and iPad mute browser speech whenever the silent switch is on, because a page's sound
+  // counts as "ambient". Asking for a playback audio session, and holding it open with a silent
+  // clip started from the tap, makes speech behave like music or video, which the switch does not mute.
+  const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const hush = { el: null, state: IOS ? 'idle' : 'not needed' };
+  function playbackSession() {
+    if (!IOS) return;
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* older iOS */ }
+    try {
+      if (!hush.el) {
+        const rate = 8000, secs = 8, n = rate * secs, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+        const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+        str(0, 'RIFF'); v.setUint32(4, 36 + n, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+        v.setUint32(24, rate, true); v.setUint32(28, rate, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); str(36, 'data'); v.setUint32(40, n, true);
+        new Uint8Array(buf, 44).fill(128); // 8-bit silence
+        const a = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
+        a.setAttribute('playsinline', ''); a.preload = 'auto';
+        hush.el = a;
+      }
+      hush.el.currentTime = 0;
+      const pr = hush.el.play();
+      hush.state = 'playing';
+      if (pr && pr.catch) pr.catch(e => { hush.state = 'blocked — ' + e.name; if (sp.on) sp.on(); });
+    } catch (e) { hush.state = 'failed — ' + e.message; }
+  }
+  const voiceInfo = () => {
+    if (!synth) return `v${VERSION} · This browser cannot speak.`;
+    const n = (synth.getVoices() || []).filter(v => /^es/i.test(v.lang)).length;
+    return `v${VERSION} · ${sp.voice ? `${sp.voice.name} (${sp.voice.lang})` : 'no Spanish voice, using the device default'} · ${n} Spanish voices · session: ${navigator.audioSession ? navigator.audioSession.type : 'n/a'} · silent clip: ${hush.state} · last: ${sp.last || 'nothing yet'}`;
+  };
   // Phones only allow speech after a tap, so nothing is spoken before the first one.
   ['click', 'touchend', 'keydown'].forEach(ev => window.addEventListener(ev, () => { sp.unlocked = true; }, true));
   function toast(msg) {
@@ -64,6 +95,7 @@
     if (!clean) return;
     if (!el) el = [...document.querySelectorAll('[data-say]')].find(x => x.dataset.say === text) || null;
     clearTimeout(sp.timer);
+    playbackSession(); // must happen inside the tap, before speaking
     const go = plain => {
       try {
         if (!sp.voice) pickVoice();
@@ -81,10 +113,10 @@
         synth.speak(u);
         setTimeout(() => {
           if (sp.keep !== u || started) return;
-          // Some listed voices are silent on iOS: try once more with the language alone.
-          if (sp.voice && !plain) { synth.cancel(); sp.timer = setTimeout(() => go(true), 90); return; }
+          // Some listed voices are silent on iOS, and its queue can stall: clear it and try once more with the language alone.
+          if (!plain) { synth.cancel(); sp.timer = setTimeout(() => go(true), 90); return; }
           status('no response from the speech engine');
-          if (!sp.warned) { sp.warned = true; toast('No sound? Check the volume and the silent switch. Voice details are under the gear icon.'); }
+          if (!sp.warned) { sp.warned = true; toast('No sound? Check the volume, then open the gear icon and tap Probar.'); }
         }, 2500);
       } catch (e) { status('error — ' + e.message); }
     };
@@ -564,7 +596,7 @@
     o.className = 'overlay';
     o.innerHTML = `<div class="modal" role="dialog" aria-label="Settings"><h2>Ajustes</h2>
       <label class="row"><span>Spanish voice<small>Reads words and coach calls aloud</small></span><input type="checkbox" id="vz" ${S.set.voice ? 'checked' : ''}></label>
-      <div class="row"><span>Voice check<small id="vinfo"></small><small>No sound? Raise the volume and turn off the phone’s silent switch.</small></span><button class="mini" id="vtest">${I.spk} Probar</button></div>
+      <div class="row"><span>Voice check<small id="vinfo"></small><small>If Probar is silent, send me this line.</small></span><button class="mini" id="vtest">${I.spk} Probar</button></div>
       <div class="row"><span>Install<small>iPhone: Share → Add to Home Screen. Android: menu → Install app. Works offline afterwards.</small></span></div>
       <button class="btn ghost danger" id="rst">Reset all progress</button>
       <button class="btn" id="cls">Listo</button></div>`;

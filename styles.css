@@ -247,6 +247,7 @@ h2.q + .mini { margin-left: 0; }
 .modal h2 { font: italic 800 28px var(--disp); text-transform: uppercase; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .row small { display: block; color: var(--mute); font-size: 13px; }
+#vinfo { color: var(--ink); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .row input { width: 26px; height: 26px; accent-color: var(--red); flex: none; }
 
 @media (max-height: 640px) { .ringbox { height: 170px; } .ringbox.sm { height: 124px; } }
